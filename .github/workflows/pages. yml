@@ -1,0 +1,60 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# The one job in this repository that writes outside it. `pages: write`
+# publishes the artifact and `id-token: write` lets the deploy action prove it
+# is this workflow; CI stays `contents: read` and asks for nothing. The ask is
+# here, at the call site that needs it, where review can see it.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One publish at a time, and never cancel one in flight: a cancelled deployment
+# can leave the site serving the previous artifact with nothing recording why.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build the web host for Pages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # A project site is served from /<repo>/, not the domain root, so the host
+      # is built with that prefix; the same build with the default "/" is what
+      # the gates exercise. apps/desktop is not published — Electron loads it
+      # from file:// and there is no desktop build to ship yet.
+      - name: Build the web host
+        env:
+          VITE_BASE: /${{ github.event.repository.name }}/
+        run: pnpm --filter @vellum/web build
+      # Jekyll would otherwise process the artifact, and it skips paths that
+      # begin with an underscore.
+      - name: Disable Jekyll
+        run: touch apps/web/dist/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/web/dist
+
+  deploy:
+    name: deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
