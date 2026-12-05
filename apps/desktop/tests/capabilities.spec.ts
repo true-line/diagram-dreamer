@@ -110,8 +110,11 @@ test("the preload exposes exactly the three capabilities and Open reads a real f
   await expect(page.getByTestId("workspace.toolbar.file-name")).toHaveText("opened.md");
   await expect(page.locator(".cm-content")).toContainText("Opened from disk");
 
-  // The same build now offers the controls the host can actually service.
-  await expect(page.getByTestId(SAVE)).toBeEnabled();
+  // The same build now offers the controls the host can actually service. An
+  // untouched open is exactly what is on disk, so Save is disabled for the
+  // "no unsaved changes" reason — not the "cannot write files" one.
+  await expect(page.getByTestId(SAVE)).toBeDisabled();
+  await expect(page.getByTestId(SAVE)).toHaveAccessibleName("No unsaved changes");
   await expect(page.getByTestId("workspace.toolbar.export-menu")).toBeEnabled();
 });
 
