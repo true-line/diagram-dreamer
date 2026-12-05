@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Download, Moon, PanelRight, Save, Settings, Sun } from "lucide-react";
+import { Download, FolderOpen, Moon, PanelRight, Save, Settings, Sun } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,6 +19,8 @@ interface TopToolbarProps {
   agentState: AgentConnectionState;
   onOpenSettings: () => void;
   onToggleAgentPanel: () => void;
+  /** Open a document through the host. Absent disables the control. */
+  onOpen?: (() => void) | undefined;
   /**
    * One handler per format the workspace can actually deliver, or `undefined`
    * when nothing can be exported at all.
@@ -40,6 +42,7 @@ export function TopToolbar({
   agentState,
   onOpenSettings,
   onToggleAgentPanel,
+  onOpen,
   onExport,
   onSave,
 }: TopToolbarProps) {
@@ -105,6 +108,25 @@ export function TopToolbar({
       </div>
 
       <Toolbar label={t("workspace.toolbar.label")} data-testid={testIds.workspace.toolbar}>
+        {/*
+         * Open is a host capability like Save and Export: it stays in the same
+         * position on every host, disabled with a reason when the host cannot
+         * read files. Keeping it in the toolbar means a keyboard user reaches
+         * it in the same place regardless of which host launched the shell.
+         */}
+        <VellumButton
+          variant="ghost"
+          size="icon"
+          aria-label={t(
+            onOpen === undefined ? "workspace.toolbar.openUnsupported" : "workspace.toolbar.open",
+          )}
+          data-testid={testIds.workspace.open}
+          disabled={onOpen === undefined}
+          onClick={onOpen}
+        >
+          <FolderOpen className="size-4" aria-hidden="true" />
+        </VellumButton>
+
         {/*
          * SPEC §8 lists "Open/save/watch local files". `SaveStateBadge` next to
          * the filename reports the state; this is the way to act on it.

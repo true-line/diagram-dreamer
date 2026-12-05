@@ -27,6 +27,8 @@
       "themeDark": "Switch to light theme",
       "settings": "Open settings",
       "agentPanel": "Toggle agent panel",
+      "open": "Open document",
+      "openUnsupported": "Open document — this build cannot read files",
       "save": "Save document",
       "saveNothing": "No unsaved changes",
       "saveRetry": "Retry saving document",
@@ -202,6 +204,7 @@
     "title": "Vellum",
     "subtitle": "Write markdown, render Mermaid, work alongside a local agent.",
     "openFile": "Open file",
+    "openUnavailable": "Open file — this build cannot read files",
     "recent": {
       "title": "Recent files",
       "empty": "No recent documents yet.",

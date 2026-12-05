@@ -19,6 +19,11 @@ interface WorkspaceLayoutProps {
   document: DocumentModel;
   session: AgentSession;
   /**
+   * Open a document through the host. Absent when the host has no
+   * `openDocument` — the toolbar disables and explains rather than hiding.
+   */
+  onOpen?: (() => void) | undefined;
+  /**
    * Write the document back where it came from. Absent when the host has no
    * `saveDocument` — the toolbar disables and explains rather than hiding.
    */
@@ -40,6 +45,7 @@ interface WorkspaceLayoutProps {
 export function WorkspaceLayout({
   document: doc,
   session,
+  onOpen,
   onSave,
   onExport,
   onAskAgent,
@@ -98,6 +104,7 @@ export function WorkspaceLayout({
       <TopToolbar
         document={doc}
         agentState={session.state}
+        onOpen={onOpen}
         onSave={onSave}
         onExport={onExport}
         onOpenSettings={() => setSettingsOpen(true)}
