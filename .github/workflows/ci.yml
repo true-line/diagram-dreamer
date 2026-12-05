@@ -18,6 +18,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Actions are pinned to full-length commit SHAs because the repository's
+# Actions policy requires it. Update the pin and its version comment together.
 jobs:
   # Advanced CodeQL, invoked from the governed CI lifecycle rather than run by
   # GitHub's default setup (ENG-0149). Default setup runs as the
