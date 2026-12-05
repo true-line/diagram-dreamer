@@ -35,9 +35,11 @@ interface Desktop {
 const test = base.extend<{
   desktop: Desktop;
   saveDelayMs: number;
+  openDelaysMs: string;
 }>({
   saveDelayMs: [400, { option: true }],
-  desktop: async ({ saveDelayMs }, provide) => {
+  openDelaysMs: ["", { option: true }],
+  desktop: async ({ saveDelayMs, openDelaysMs }, provide) => {
     const workDir = await mkdtemp(path.join(tmpdir(), "vellum-desktop-"));
     const home = path.join(workDir, "home");
     const config = path.join(workDir, "config");
@@ -50,6 +52,7 @@ const test = base.extend<{
         HOME: home,
         XDG_CONFIG_HOME: config,
         VELLUM_TEST_SAVE_DELAY_MS: String(saveDelayMs),
+        VELLUM_TEST_OPEN_DELAYS_MS: openDelaysMs,
       },
     });
     try {
@@ -80,7 +83,13 @@ const readOrEmpty = async (filePath: string): Promise<string> => {
 
 const chooseOpenPath = (app: ElectronApplication, filePath: string) =>
   app.evaluate(({ dialog }, target) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
+    dialog.showOpenDialog = async () => {
+      // Lets a test wait until an open has captured its path and is inside
+      // the main-process read, before starting a competing open.
+      const state = globalThis as { __vellumOpenDialogCalls?: number };
+      state.__vellumOpenDialogCalls = (state.__vellumOpenDialogCalls ?? 0) + 1;
+      return { canceled: false, filePaths: [target] };
+    };
   }, filePath);
 
 /** Append a marker to the editor through the real CodeMirror surface. */
@@ -265,5 +274,90 @@ test.describe("slow host", () => {
     await expect(page.getByTestId(SAVE_STATE)).toHaveText("Saved");
     expect(await readFile(second, "utf8")).toContain("SECOND_SAVE");
     expect(await readFile(first, "utf8")).not.toContain("SECOND_SAVE");
+  });
+
+  test("reopening the same file during a slow save does not write stale text", async ({
+    desktop,
+  }) => {
+    const { app, page, workDir } = desktop;
+    const target = path.join(workDir, "reopened.md");
+    const original = "reopened original\n";
+    await writeFile(target, original, "utf8");
+
+    await chooseOpenPath(app, target);
+    await page.getByTestId("workspace.toolbar.open").click();
+    await expect(page.getByTestId("workspace.toolbar.file-name")).toHaveText("reopened.md");
+
+    await appendToEditor(page, "\n\nSTALE_SAVE");
+    await page.getByTestId(SAVE).click();
+    await expect(page.getByTestId(SAVE_STATE)).toHaveText("Saving");
+
+    // Reopen the same path while the write is in flight. The fresh open must
+    // not be clobbered by the text that belonged to the previous open.
+    await chooseOpenPath(app, target);
+    await page.getByTestId("workspace.toolbar.open").click();
+    await expect(page.locator(".cm-content")).not.toContainText("STALE_SAVE");
+
+    // The write would land at 1200ms. Give it time to prove it does not.
+    await page.waitForTimeout(1_500);
+    expect(await readFile(target, "utf8")).toBe(original);
+  });
+
+  test("a save queued behind a Save As still writes to the chosen target", async ({ desktop }) => {
+    const { app, page, workDir } = desktop;
+    const target = path.join(workDir, "queued.md");
+    await chooseSavePath(app, target);
+
+    // Neither save has a path when it is issued. The first one's picker
+    // establishes the target; the second must use it rather than treating the
+    // path as an open and returning without writing its newer text.
+    await appendToEditor(page, "\n\nFIRST_SAVE");
+    await page.getByTestId(SAVE).click();
+    await expect(page.getByTestId(SAVE_STATE)).toHaveText("Saving");
+
+    await appendToEditor(page, "\n\nSECOND_SAVE");
+    await page.getByTestId(SAVE).click();
+
+    await expect(page.getByTestId(SAVE_STATE)).toHaveText("Saved", { timeout: 10_000 });
+    const saved = await readFile(target, "utf8");
+    expect(saved).toContain("FIRST_SAVE");
+    expect(saved).toContain("SECOND_SAVE");
+  });
+});
+
+test.describe("overlapping opens", () => {
+  test.use({ openDelaysMs: "1200,0" });
+
+  test("a slower earlier open does not repoint the next save", async ({ desktop }) => {
+    const { app, page, workDir } = desktop;
+    const first = path.join(workDir, "first.md");
+    const second = path.join(workDir, "second.md");
+    await writeFile(first, "first original\n", "utf8");
+    await writeFile(second, "second original\n", "utf8");
+
+    await chooseOpenPath(app, first);
+    const firstOpen = page.evaluate(() => window.vellum!.openDocument());
+    // Wait until the first open has captured its path and is inside the
+    // delayed read before starting the competing open.
+    await expect
+      .poll(() =>
+        app.evaluate(
+          () => (globalThis as { __vellumOpenDialogCalls?: number }).__vellumOpenDialogCalls ?? 0,
+        ),
+      )
+      .toBe(1);
+
+    await chooseOpenPath(app, second);
+    const secondOpen = page.evaluate(() => window.vellum!.openDocument());
+
+    const [firstDocument, secondDocument] = await Promise.all([firstOpen, secondOpen]);
+    expect(firstDocument?.fileName).toBe("first.md");
+    expect(secondDocument?.fileName).toBe("second.md");
+
+    // The second open is the document the user ended on. The slower first
+    // open must not own the save path.
+    await page.evaluate(() => window.vellum!.saveDocument("SECOND_SAVE"));
+    expect(await readFile(second, "utf8")).toBe("SECOND_SAVE");
+    expect(await readFile(first, "utf8")).toBe("first original\n");
   });
 });
