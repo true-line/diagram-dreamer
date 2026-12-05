@@ -4,6 +4,7 @@ import { documentText, parseDocument, toDocumentModel } from "@vellum/core";
 import { WorkspaceLayout } from "@/components/workspace/WorkspaceLayout";
 import { StateSwitcher } from "@/components/dev/StateSwitcher";
 import { useHostCapabilities } from "@/host/capabilities-context";
+import { useOpenDocument } from "@/host/open-document-context";
 import {
   agentFixtureKeys,
   agentFixtures,
@@ -59,9 +60,9 @@ interface Cursor {
   column: number;
 }
 
-/** Edits, tagged with the fixture they belong to so switching documents drops them. */
+/** Edits, tagged with the document identity they belong to so opening a new one drops them. */
 interface Draft {
-  key: DocumentFixtureKey;
+  key: string;
   text: string;
 }
 
@@ -71,7 +72,7 @@ type RenderFailures = ReadonlyMap<string, { message: string; line: number }>;
 function WorkspacePage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const documentKey: DocumentFixtureKey = search.doc ?? "multi";
+  const fixtureKey: DocumentFixtureKey = search.doc ?? "multi";
   const agentKey: AgentFixtureKey = search.agent ?? "streaming";
 
   /**
@@ -81,14 +82,22 @@ function WorkspacePage() {
    * (CLAUDE.md invariant 1) and no component asks *which* host it is in.
    */
   const { saveDocument, exportArtifact } = useHostCapabilities();
+  const { opened, canOpen, open, clear } = useOpenDocument();
 
   const [session, setSession] = useState<AgentSession | null>(null);
   const activeSession = session ?? agentFixtures[agentKey];
 
-  const fixture = documentFixtures[documentKey];
+  /**
+   * A host-opened document has its own identity, separate from the fixture
+   * keys used by `?state=`. Keying drafts and save outcomes by it is what lets
+   * opening a file replace the editor without leaking edits from the previous
+   * document, and lets the same file be opened twice.
+   */
+  const documentKey: string = opened?.key ?? fixtureKey;
+  const fixture = documentFixtures[fixtureKey];
   const [draft, setDraft] = useState<Draft | null>(null);
   const [settled, setSettled] = useState<Draft | null>(null);
-  const [cursor, setCursor] = useState<(Cursor & { key: DocumentFixtureKey }) | null>(null);
+  const [cursor, setCursor] = useState<(Cursor & { key: string }) | null>(null);
 
   /**
    * How the last save attempt ended — tagged with the document *and the exact
@@ -106,7 +115,7 @@ function WorkspacePage() {
    * while the document still holds it.
    */
   const [saveResult, setSaveResult] = useState<{
-    key: DocumentFixtureKey;
+    key: string;
     text: string;
     state: SaveState;
     /** Monotonic save-attempt id, so an older completion cannot overwrite a newer one. */
@@ -122,7 +131,8 @@ function WorkspacePage() {
 
   /**
    * The text a save or an export should carry: the newest thing the author has
-   * typed, falling back to the fixture's own source for an untouched document.
+   * typed, falling back to the opened document or fixture's own source for an
+   * untouched document.
    *
    * Draft before settled, deliberately. `settled` lags the editor by
    * `SETTLE_MS` so the preview is not rebuilt from half-typed syntax, but that
@@ -134,7 +144,8 @@ function WorkspacePage() {
    * because that memo now depends on this: the saved-text comparison is what
    * decides the model's `saveState`.
    */
-  const currentText = draftText ?? settledText ?? documentText(fixture);
+  const sourceText = opened ? opened.document.text : documentText(fixture);
+  const currentText = draftText ?? settledText ?? sourceText;
 
   /**
    * The outcome still describes what is on screen. Any later edit moves
@@ -191,8 +202,19 @@ function WorkspacePage() {
    * diagnostics, since the fixture's were pinned to lines that have moved.
    */
   const document: DocumentModel = useMemo(() => {
-    const base =
-      settledText === null
+    const base = opened
+      ? toDocumentModel(
+          {
+            id: opened.key,
+            fileName: opened.document.fileName,
+            filePath: opened.document.filePath,
+            // An untouched open is exactly what is on disk; the first edit
+            // moves it to "unsaved" through the same path as a fixture edit.
+            saveState: settledText === null ? "saved" : "unsaved",
+          },
+          parseDocument(settledText ?? opened.document.text),
+        )
+      : settledText === null
         ? fixture
         : toDocumentModel(
             {
@@ -236,9 +258,22 @@ function WorkspacePage() {
     // Applied last: a save that has actually happened outranks both the
     // fixture's declared state and the "unsaved" an edit implies.
     return liveSaveState === null ? withCursor : { ...withCursor, saveState: liveSaveState };
-  }, [fixture, settledText, liveCursor, liveSaveState, failures]);
+  }, [fixture, opened, settledText, liveCursor, liveSaveState, failures]);
 
   const { fileName } = document;
+
+  /**
+   * Open a document, when the host can. `undefined` when it cannot, which the
+   * toolbar reads to disable and explain the control. The picker and the file
+   * read belong to the host; the resulting document arrives here through the
+   * same OpenDocumentProvider the Welcome route uses.
+   */
+  const onOpen = useMemo(() => {
+    if (!canOpen) return undefined;
+    return () => {
+      void open();
+    };
+  }, [canOpen, open]);
 
   /**
    * Save, when the host can. `undefined` when it cannot, which is what the
@@ -319,6 +354,7 @@ function WorkspacePage() {
       <WorkspaceLayout
         document={document}
         session={activeSession}
+        onOpen={onOpen}
         onSave={onSave}
         onExport={onExport}
         // No need to clear `saveResult` here: it is matched against the text
@@ -339,9 +375,10 @@ function WorkspacePage() {
       />
       {import.meta.env.DEV ? (
         <StateSwitcher
-          documentKey={documentKey}
+          documentKey={fixtureKey}
           agentKey={agentKey}
           onChange={({ doc, agent }) => {
+            clear();
             setSession(null);
             void navigate({ search: { doc, agent } });
           }}

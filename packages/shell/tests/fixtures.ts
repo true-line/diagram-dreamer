@@ -24,6 +24,7 @@ export const ALWAYS_PRESENT = [
   // do — a capability it lacks disables the control and explains it, never
   // removes it (#27). Listing them here is what makes "never removes it" a
   // gate rather than a comment.
+  "workspace.toolbar.open",
   "workspace.toolbar.save",
   "workspace.toolbar.export-menu",
   "workspace.status-bar.root",
