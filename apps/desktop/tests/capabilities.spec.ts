@@ -104,8 +104,11 @@ test("the preload exposes exactly the three capabilities and Open reads a real f
   const methods = await page.evaluate(() => Object.keys(window.vellum ?? {}).sort());
   expect(methods).toEqual(["exportArtifact", "openDocument", "saveDocument"]);
 
-  const opened = await page.evaluate(() => window.vellum!.openDocument());
-  expect(opened).toEqual({ fileName: "opened.md", filePath: source, text: contents });
+  // Open is a user-facing control, not just a bridge method: the picker is
+  // stubbed, but the click, IPC, and editor replacement are the shipping path.
+  await page.getByTestId("workspace.toolbar.open").click();
+  await expect(page.getByTestId("workspace.toolbar.file-name")).toHaveText("opened.md");
+  await expect(page.locator(".cm-content")).toContainText("Opened from disk");
 
   // The same build now offers the controls the host can actually service.
   await expect(page.getByTestId(SAVE)).toBeEnabled();
@@ -226,5 +229,38 @@ test.describe("slow host", () => {
     const saved = await readFile(target, "utf8");
     expect(saved).toContain("FIRST_SAVE");
     expect(saved).toContain("SECOND_EDIT");
+  });
+
+  test("an open during a slow save does not redirect the next save", async ({ desktop }) => {
+    const { app, page, workDir } = desktop;
+    const first = path.join(workDir, "first.md");
+    const second = path.join(workDir, "second.md");
+    await writeFile(first, "first original\n", "utf8");
+    await writeFile(second, "second original\n", "utf8");
+
+    // Open the first file, then start a slow save.
+    await chooseOpenPath(app, first);
+    await page.getByTestId("workspace.toolbar.open").click();
+    await expect(page.getByTestId("workspace.toolbar.file-name")).toHaveText("first.md");
+    await appendToEditor(page, "\n\nFIRST_SAVE");
+    await page.getByTestId(SAVE).click();
+    await expect(page.getByTestId(SAVE_STATE)).toHaveText("Saving");
+
+    // Open a different file while that write is in flight. The save may finish
+    // writing the old document to its own file, but it must not repoint the
+    // main-process path at the new document.
+    await chooseOpenPath(app, second);
+    await page.getByTestId("workspace.toolbar.open").click();
+    await expect(page.getByTestId("workspace.toolbar.file-name")).toHaveText("second.md");
+    await expect(page.locator(".cm-content")).toContainText("second original");
+
+    await expect.poll(() => readOrEmpty(first)).toContain("FIRST_SAVE");
+
+    // The next save must go to the file the user is actually looking at.
+    await appendToEditor(page, "\n\nSECOND_SAVE");
+    await page.getByTestId(SAVE).click();
+    await expect(page.getByTestId(SAVE_STATE)).toHaveText("Saved");
+    expect(await readFile(second, "utf8")).toContain("SECOND_SAVE");
+    expect(await readFile(first, "utf8")).not.toContain("SECOND_SAVE");
   });
 });

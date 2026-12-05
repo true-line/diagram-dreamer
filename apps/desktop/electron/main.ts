@@ -85,11 +85,18 @@ ipcMain.handle(DESKTOP_CHANNELS.saveDocument, async (event, text: unknown): Prom
   // Writes for one renderer are chained in invocation order. Without this, a
   // slow first write could finish after a faster second one and leave the old
   // text on disk while the renderer reports the new text saved.
+  const pathAtInvocation = documentPaths.get(event.sender.id);
   const previous = saveQueues.get(event.sender.id) ?? Promise.resolve();
   const current = previous
     .catch(() => {})
     .then(async () => {
-      let filePath = documentPaths.get(event.sender.id);
+      // If an open completed while this save was queued, the text belongs to a
+      // document the user has already left. Do not write it to the newly
+      // opened file. The renderer's save-attempt/text guards handle the badge;
+      // this is the matching guard for the path.
+      if (documentPaths.get(event.sender.id) !== pathAtInvocation) return;
+
+      let filePath = pathAtInvocation;
       if (!filePath) {
         const result = await dialog.showSaveDialog(window, {
           defaultPath: path.join(app.getPath("home"), "untitled.md"),
@@ -101,10 +108,13 @@ ipcMain.handle(DESKTOP_CHANNELS.saveDocument, async (event, text: unknown): Prom
 
       await delay(saveDelayMs);
       await writeFile(filePath, text, "utf8");
-      // A Save As target is remembered only after it was actually written.
-      // A failed first write must not leave a path that later saves keep
-      // retrying without offering the picker again.
-      documentPaths.set(event.sender.id, filePath);
+      // A Save As target is remembered only after it was actually written, and
+      // only if an open did not claim the mapping while the write was in
+      // flight. A failed first write must not leave a path that later saves
+      // keep retrying without offering the picker again.
+      if (documentPaths.get(event.sender.id) === pathAtInvocation) {
+        documentPaths.set(event.sender.id, filePath);
+      }
     });
 
   saveQueues.set(event.sender.id, current);
