@@ -1,8 +1,9 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { FileText, FolderOpen, Shapes } from "lucide-react";
 import { VellumButton } from "@/components/common/VellumButton";
 import { recentFiles, templates } from "@/fixtures";
+import { useOpenDocument } from "@/host/open-document-context";
 import { testIds } from "@/testids";
 
 export const Route = createFileRoute("/welcome")({
@@ -11,6 +12,8 @@ export const Route = createFileRoute("/welcome")({
 
 function WelcomePage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { open, canOpen } = useOpenDocument();
 
   return (
     <main
@@ -21,7 +24,18 @@ function WelcomePage() {
         <h1 className="text-h1 text-ink">{t("welcome.title")}</h1>
         <p className="mt-xs text-body-md text-slate">{t("welcome.subtitle")}</p>
         <div className="mt-md">
-          <VellumButton variant="primary" size="md" data-testid={testIds.welcome.openFile}>
+          <VellumButton
+            variant="primary"
+            size="md"
+            data-testid={testIds.welcome.openFile}
+            disabled={!canOpen}
+            {...(!canOpen && { "aria-label": t("welcome.openUnavailable") })}
+            onClick={() => {
+              void open().then((document) => {
+                if (document) void navigate({ to: "/" });
+              });
+            }}
+          >
             <FolderOpen className="size-4" aria-hidden="true" />
             {t("welcome.openFile")}
           </VellumButton>

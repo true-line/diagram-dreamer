@@ -19,6 +19,14 @@ import { DESKTOP_CHANNELS } from "./contract";
 /** The file each renderer last opened. Keyed by WebContents, not a global. */
 const documentPaths = new Map<number, string>();
 const saveQueues = new Map<number, Promise<void>>();
+/**
+ * Per-renderer open ordering. `openAttempts` numbers every open invocation so
+ * a slower earlier read cannot commit its path after a newer open. A
+ * successfully committed open also advances `openGenerations`, which saves
+ * capture so an open of any file invalidates older save outcomes.
+ */
+const openAttempts = new Map<number, number>();
+const openGenerations = new Map<number, number>();
 
 const MARKDOWN_FILTERS = [
   { name: "Markdown", extensions: ["md", "markdown", "mmd"] },
@@ -34,6 +42,17 @@ const saveDelayMs = Number.isFinite(configuredSaveDelay) ? Math.max(0, configure
 
 const delay = (ms: number) =>
   ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+
+/**
+ * A test seam for overlapping opens: per-attempt delays, so an earlier open
+ * can be made to finish after a later one. Empty outside the test gate.
+ */
+const openDelaysMs = (process.env["VELLUM_TEST_OPEN_DELAYS_MS"] ?? "")
+  .split(",")
+  .map((value) => value.trim())
+  .filter((value) => value !== "")
+  .map(Number)
+  .filter((value) => Number.isFinite(value) && value >= 0);
 
 function windowFor(event: IpcMainInvokeEvent): BrowserWindow {
   // The preload only exposes the bridge in the main frame, but a renderer is
@@ -66,6 +85,13 @@ function isExportArtifact(value: unknown): value is ExportArtifact {
 
 ipcMain.handle(DESKTOP_CHANNELS.openDocument, async (event): Promise<OpenedDocument | null> => {
   const window = windowFor(event);
+  const id = event.sender.id;
+  // Every invocation takes a number. A slower earlier read may still return
+  // its document to the renderer, but it must not repoint saves after a newer
+  // open has already published the document the user is looking at.
+  const attempt = (openAttempts.get(id) ?? 0) + 1;
+  openAttempts.set(id, attempt);
+
   const result = await dialog.showOpenDialog(window, {
     properties: ["openFile"],
     filters: MARKDOWN_FILTERS,
@@ -73,23 +99,43 @@ ipcMain.handle(DESKTOP_CHANNELS.openDocument, async (event): Promise<OpenedDocum
   const filePath = result.filePaths[0];
   if (result.canceled || !filePath) return null;
 
-  const text = await readFile(filePath, "utf8");
-  documentPaths.set(event.sender.id, filePath);
+  const openDelayMs = attempt <= openDelaysMs.length ? openDelaysMs[attempt - 1]! : 0;
+  const text = await (openDelayMs > 0
+    ? delay(openDelayMs).then(() => readFile(filePath, "utf8"))
+    : readFile(filePath, "utf8"));
+
+  if (openAttempts.get(id) === attempt) {
+    documentPaths.set(id, filePath);
+    openGenerations.set(id, (openGenerations.get(id) ?? 0) + 1);
+  }
   return { fileName: path.basename(filePath), filePath, text };
 });
 
 ipcMain.handle(DESKTOP_CHANNELS.saveDocument, async (event, text: unknown): Promise<void> => {
   if (typeof text !== "string") throw new TypeError("Document text must be a string");
   const window = windowFor(event);
+  const id = event.sender.id;
+
+  // The open generation this text belongs to. Any open that completes after
+  // this point means the user has left the document this save was for.
+  const generationAtInvocation = openGenerations.get(id) ?? 0;
 
   // Writes for one renderer are chained in invocation order. Without this, a
   // slow first write could finish after a faster second one and leave the old
   // text on disk while the renderer reports the new text saved.
-  const previous = saveQueues.get(event.sender.id) ?? Promise.resolve();
+  const previous = saveQueues.get(id) ?? Promise.resolve();
   const current = previous
     .catch(() => {})
     .then(async () => {
-      let filePath = documentPaths.get(event.sender.id);
+      // An open completed while this save was queued: the text belongs to a
+      // document the user has already left.
+      if ((openGenerations.get(id) ?? 0) !== generationAtInvocation) return;
+
+      // Read the path at execution time, not invocation time. When two saves
+      // are issued before the first Save As establishes a path, the second
+      // must write to the target the first one chose, not treat that target as
+      // an open and return without writing the newer text.
+      let filePath = documentPaths.get(id);
       if (!filePath) {
         const result = await dialog.showSaveDialog(window, {
           defaultPath: path.join(app.getPath("home"), "untitled.md"),
@@ -100,19 +146,32 @@ ipcMain.handle(DESKTOP_CHANNELS.saveDocument, async (event, text: unknown): Prom
       }
 
       await delay(saveDelayMs);
+
+      const generationNow = openGenerations.get(id) ?? 0;
+      if (generationNow !== generationAtInvocation && documentPaths.get(id) === filePath) {
+        // The file this save would write was reopened while the write was in
+        // flight. Its text is stale relative to the fresh document the user is
+        // looking at, so writing it would clobber the reopen. A save for a
+        // different file the user has left still lands in that file.
+        return;
+      }
+
       await writeFile(filePath, text, "utf8");
-      // A Save As target is remembered only after it was actually written.
-      // A failed first write must not leave a path that later saves keep
-      // retrying without offering the picker again.
-      documentPaths.set(event.sender.id, filePath);
+      // A Save As target is remembered only after it was actually written, and
+      // only if an open did not claim the mapping while the write was in
+      // flight. A failed first write must not leave a path that later saves
+      // keep retrying without offering the picker again.
+      if ((openGenerations.get(id) ?? 0) === generationAtInvocation) {
+        documentPaths.set(id, filePath);
+      }
     });
 
-  saveQueues.set(event.sender.id, current);
+  saveQueues.set(id, current);
   try {
     await current;
   } finally {
-    if (saveQueues.get(event.sender.id) === current) {
-      saveQueues.delete(event.sender.id);
+    if (saveQueues.get(id) === current) {
+      saveQueues.delete(id);
     }
   }
 });
@@ -156,6 +215,8 @@ function createWindow(): void {
   window.webContents.once("destroyed", () => {
     documentPaths.delete(window.webContents.id);
     saveQueues.delete(window.webContents.id);
+    openAttempts.delete(window.webContents.id);
+    openGenerations.delete(window.webContents.id);
   });
 
   // Electron loads the built renderer with `loadFile`, so this stays a static

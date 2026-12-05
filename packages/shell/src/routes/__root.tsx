@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { DocumentLanguage } from "../components/common/DocumentLanguage";
 import { ThemeProvider } from "../components/common/ThemeProvider";
 import { VellumButton } from "../components/common/VellumButton";
+import { OpenDocumentProvider } from "../host/open-document-context";
 
 function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   const { t } = useTranslation();
@@ -33,8 +34,10 @@ function RootComponent() {
   return (
     <ThemeProvider>
       <DocumentLanguage />
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <Outlet />
+      <OpenDocumentProvider>
+        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+        <Outlet />
+      </OpenDocumentProvider>
     </ThemeProvider>
   );
 }
