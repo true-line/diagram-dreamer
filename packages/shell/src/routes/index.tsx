@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { documentText, parseDocument, toDocumentModel } from "@vellum/core";
 import { WorkspaceLayout } from "@/components/workspace/WorkspaceLayout";
@@ -109,7 +109,10 @@ function WorkspacePage() {
     key: DocumentFixtureKey;
     text: string;
     state: SaveState;
+    /** Monotonic save-attempt id, so an older completion cannot overwrite a newer one. */
+    attempt: number;
   } | null>(null);
+  const saveAttempt = useRef(0);
 
   // Tagging by fixture key instead of clearing in an effect: an effect would
   // render the new document once with the old document's edits still applied.
@@ -249,12 +252,24 @@ function WorkspacePage() {
       // `currentText` is captured once, here, and every outcome below is
       // tagged with that same value — so what the host was given and what the
       // badge later claims about it cannot disagree.
-      setSaveResult({ key: documentKey, text: currentText, state: "saving" });
+      const text = currentText;
+      const attempt = ++saveAttempt.current;
+      setSaveResult({ key: documentKey, text, state: "saving", attempt });
       // Two callbacks rather than `.catch`, so a rejection is handled where
       // the success is and neither can escape as an unhandled rejection.
-      void saveDocument(currentText).then(
-        () => setSaveResult({ key: documentKey, text: currentText, state: "saved" }),
-        () => setSaveResult({ key: documentKey, text: currentText, state: "error" }),
+      //
+      // The attempt check matters once two saves overlap: a slow first write
+      // resolving after a faster second one must not replace the second's
+      // "saving"/"saved" state with its own older outcome. The text check
+      // below is the other half — it decides whether the *current* text is the
+      // one this outcome describes.
+      const settle = (state: SaveState) =>
+        setSaveResult((current) =>
+          current?.attempt === attempt ? { ...current, state } : current,
+        );
+      void saveDocument(text).then(
+        () => settle("saved"),
+        () => settle("error"),
       );
     };
   }, [saveDocument, currentText, documentKey]);

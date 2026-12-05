@@ -163,8 +163,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @vellum/${{ matrix.host }} exec playwright install --with-deps chromium
-      - name: Playwright gates
-        run: pnpm --filter @vellum/${{ matrix.host }} test
+      - name: Playwright gates (desktop needs a display for Electron)
+        if: matrix.host == 'desktop'
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb
+          fi
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x960x24" \
+            pnpm --filter @vellum/desktop test
+      - name: Playwright gates (web)
+        if: matrix.host == 'web'
+        run: pnpm --filter @vellum/web test
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
