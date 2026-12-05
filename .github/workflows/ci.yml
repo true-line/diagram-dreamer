@@ -18,6 +18,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Actions are pinned to full-length commit SHAs because the repository's
+# Actions policy requires it. Update the pin and its version comment together.
 jobs:
   # Advanced CodeQL, invoked from the governed CI lifecycle rather than run by
   # GitHub's default setup (ENG-0149). Default setup runs as the
@@ -38,11 +40,11 @@ jobs:
     name: types, lint, tokens
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # `packageManager` in the root package.json pins the version; this action
       # reads it rather than taking one here, so there is a single source.
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
@@ -77,9 +79,9 @@ jobs:
       # under packages/ and emit nothing.
       HOST_DIR: apps/${{ matrix.host }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
@@ -155,17 +157,27 @@ jobs:
       matrix:
         host: [desktop, web]
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @vellum/${{ matrix.host }} exec playwright install --with-deps chromium
-      - name: Playwright gates
-        run: pnpm --filter @vellum/${{ matrix.host }} test
-      - uses: actions/upload-artifact@v4
+      - name: Playwright gates (desktop needs a display for Electron)
+        if: matrix.host == 'desktop'
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb
+          fi
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x960x24" \
+            pnpm --filter @vellum/desktop test
+      - name: Playwright gates (web)
+        if: matrix.host == 'web'
+        run: pnpm --filter @vellum/web test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
           name: playwright-report-${{ matrix.host }}

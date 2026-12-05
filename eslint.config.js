@@ -12,6 +12,7 @@ export default tseslint.config(
     // violations against generated code.
     ignores: [
       "dist",
+      "dist-electron",
       "dist-pseudo",
       ".output",
       ".vinxi",
